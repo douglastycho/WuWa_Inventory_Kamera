@@ -49,10 +49,16 @@ uv --offline run --no-sync ruff check tests
 uv --offline run --no-sync ruff check . --statistics
 ```
 
-The tests compile Python sources in memory and import only the geometry
-modules from the application. They cover the reference menu and currency
-regions, scaling, and worker serialization. They do not open windows,
-capture the desktop, send input, access the network, or load OCR models.
+The tests compile Python sources in memory and exercise geometry, catalog
+validation, atomic writes, mocked provider failures and lazy OCR. Qt tests
+construct hidden widgets using the offscreen platform in a temporary
+application directory. They never start the application event loop, capture
+the desktop, send input, contact providers or load real OCR models.
+
+Startup reads derived catalogs from data/ under the project or executable
+directory. The update switch in Settings controls background downloads at
+the next startup. Inventory editing works by ID without a catalog. See the
+[Sprint 1 report](reports/SPRINT_1_REPORT.md) for validation limits.
 
 The repository-wide Ruff check currently exits with findings. See
 [the Sprint 0 report](reports/SPRINT_0_REPORT.md) for the baseline. Check

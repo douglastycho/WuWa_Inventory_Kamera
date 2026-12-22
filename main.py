@@ -1,60 +1,45 @@
 import logging
 import multiprocessing
-from pathlib import Path
 from logging.handlers import TimedRotatingFileHandler
-from app import start
+
+from properties.storage import ROOT
+
 
 def main():
 	configure_logging()
 	logger = logging.getLogger('WuWaInventoryKamera')
 	logger.info("WuWa Inventory Kamera initialized")
 	try:
+		from app import start
+
 		start()
 	except Exception:
 		logger.critical("Main application crashed", exc_info=True)
+		raise
 	logger.info("Application closed")
 
 def configure_logging():
-	Path('logs').mkdir(parents=True, exist_ok=True)
+	directory = ROOT / "logs"
+	formatter = logging.Formatter("%(asctime)s|%(levelname)s|%(name)s|%(message)s")
+	root = logging.getLogger()
+	root.setLevel(logging.DEBUG)
+	console = logging.StreamHandler()
+	console.setFormatter(formatter)
+	root.addHandler(console)
+	for filename, level in (("WuWaInventoryKamera.debug.log", logging.DEBUG),
+	                        ("WuWaInventoryKamera.log", logging.INFO)):
+		try:
+			directory.mkdir(parents=True, exist_ok=True)
+			handler = TimedRotatingFileHandler(
+				directory / filename, when="midnight", backupCount=4, encoding="utf-8"
+			)
+		except OSError:
+			root.exception("Cannot open %s in %s. Check folder permissions.", filename, directory)
+			continue
+		handler.setFormatter(formatter)
+		handler.setLevel(level)
+		root.addHandler(handler)
 
-	# Create the formatter
-	formatter = logging.Formatter(
-		fmt='%(asctime)s|%(levelname)s|%(name)s|%(message)s'
-	)
-
-	# Debug file handler
-	debug_file_handler = TimedRotatingFileHandler(
-		filename='./logs/WuWaInventoryKamera.debug.log',
-		when='midnight',
-		interval=1,
-		backupCount=4,
-		encoding='utf-8'
-	)
-	debug_file_handler.setFormatter(formatter)
-	debug_file_handler.setLevel(logging.DEBUG)
-
-	# General log file handler
-	log_file_handler = TimedRotatingFileHandler(
-		filename='./logs/WuWaInventoryKamera.log',
-		when='midnight',
-		interval=1,
-		backupCount=4,
-		encoding='utf-8'
-	)
-	log_file_handler.setFormatter(formatter)
-	log_file_handler.setLevel(logging.INFO)
-
-	# Console handler
-	console_handler = logging.StreamHandler()
-	console_handler.setFormatter(formatter)
-	console_handler.setLevel(logging.DEBUG)
-
-	# Get the root logger and configure it
-	root_logger = logging.getLogger()
-	root_logger.setLevel(logging.DEBUG)
-	root_logger.addHandler(console_handler)
-	root_logger.addHandler(debug_file_handler)
-	root_logger.addHandler(log_file_handler)
 
 if __name__ == '__main__':
 	multiprocessing.freeze_support()

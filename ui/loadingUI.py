@@ -1,125 +1,104 @@
+"""Non-blocking startup. Only the controller on the GUI thread touches Qt."""
+
 import logging
-from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget, QSpacerItem, QSizePolicy
+from PySide6.QtCore import QObject, QTimer, Signal
 
-from qfluentwidgets import (
-	ProgressRing, BodyLabel
-)
+from properties.catalogs import install_catalogs
+from properties.storage import ROOT
+from updater.assetsUpdater import update_assets
+from updater.databaseUpdater import discover_languages, update_data
 
-from properties.config import basePATH
-from ui.mainUI import WuWaInventoryKamera
-from updater.databaseUpdater import DataUpdater
-from updater.assetsUpdater import AssetsUpdater
+logger = logging.getLogger(__name__)
 
-logger = logging.getLogger('LoadingScreen')
 
-class DataUpdaterThread(QThread):
-	updateProgress = Signal(int, str)
-	updateFinished = Signal()
+def refresh(language, stop, events):
+    """A daemon owns no widgets or Qt signals and cannot keep the app alive."""
+    failures = []
+    try:
+        try:
+            catalogs = update_data(language, stop)
+            if not stop.is_set():
+                events.put(("catalogs", catalogs))
+            if not stop.is_set() and not (ROOT / "data/languages.json").is_file():
+                try:
+                    discover_languages(stop, ROOT / "data")
+                except Exception:
+                    logger.exception("Cannot discover additional game languages")
+                    failures.append("languages")
+        except Exception:
+            logger.exception("Game data update failed. Keeping local catalogs.")
+            failures.append("game data")
+        if not stop.is_set():
+            try:
+                update_assets(stop)
+            except Exception:
+                logger.exception("Icon update failed. Keeping local icons.")
+                failures.append("icons")
+    finally:
+        events.put(("done", "Could not update " + " and ".join(failures) + "." if failures else ""))
 
-	def __init__(self):
-		super().__init__()
-		self.dataUpdater = DataUpdater()
-		self.dataUpdater.updateProgress.connect(self.updateProgress.emit)
-		self.dataUpdater.updateFinished.connect(self.updateFinished.emit)
-		logger.debug("DataUpdaterThread initialized")
 
-	def run(self):
-		logger.info("Starting data update process")
-		try:
-			self.dataUpdater.run()
-			logger.info("Data update process completed successfully")
-		except Exception as e:
-			logger.error(f"Error during data update: {e}", exc_info=True)
+class StartupUpdates(QObject):
+    catalogsChanged = Signal()
+    finished = Signal(str)
 
-class AssetsUpdaterThread(QThread):
-	updateProgress = Signal(int, str)
-	updateFinished = Signal()
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.stop = Event()
+        self.events = SimpleQueue()
+        self.poll = QTimer(self)
+        self.poll.timeout.connect(self.drain)
+        self.deadline = QTimer(self)
+        self.deadline.setSingleShot(True)
+        self.deadline.timeout.connect(self.timeout)
+        self.started = False
 
-	def __init__(self):
-		super().__init__()
-		self.assetsUpdater = AssetsUpdater()
-		self.assetsUpdater.updateProgress.connect(self.updateProgress.emit)
-		self.assetsUpdater.updateFinished.connect(self.updateFinished.emit)
-		logger.debug("AssetsUpdaterThread initialized")
+    def start(self, enabled, language):
+        if self.started or self.stop.is_set():
+            return
+        self.started = True
+        if not enabled:
+            self.finish("Startup updates are disabled.")
+            return
+        try:
+            Thread(target=refresh, args=(language, self.stop, self.events), daemon=True).start()
+            self.poll.start(100)
+            self.deadline.start(120_000)
+        except Exception:
+            logger.exception("Cannot start update worker")
+            self.finish("Updates unavailable. Using local files.")
 
-	def run(self):
-		logger.info("Starting assets update process")
-		try:
-			self.assetsUpdater.run()
-			logger.info("Assets update process completed successfully")
-		except Exception as e:
-			logger.error(f"Error during assets update: {e}", exc_info=True)
+    def drain(self):
+        while not self.stop.is_set():
+            try:
+                kind, value = self.events.get_nowait()
+            except Empty:
+                return
+            if kind == "catalogs":
+                try:
+                    install_catalogs(value)
+                except Exception:
+                    logger.exception("Cannot activate refreshed catalogs")
+                    self.finish("Unable to load updated catalogs.")
+                    return
+                self.catalogsChanged.emit()
+            else:
+                self.finish(value)
 
-class LoadingScreen(QWidget):
-	def __init__(self):
-		super().__init__()
-		logger.debug("Initializing LoadingScreen")
-		self.initWindow()
-		self.setupUI()
-		self.startDataUpdate()
+    def timeout(self):
+        logger.warning("Startup update deadline exceeded")
+        self.finish("Updates timed out. Using local files.")
 
-	def initWindow(self):
-		logger.debug("Setting up window properties")
-		self.setFixedSize(1150, 700)
-		self.setWindowIcon(QIcon(str(basePATH / 'assets' / 'icon.ico')))
-		self.setWindowTitle('WuWa Inventory Kamera')
+    def finish(self, message):
+        if self.stop.is_set():
+            return
+        self.stop.set()
+        self.poll.stop()
+        self.deadline.stop()
+        self.finished.emit(message)
 
-		desktop = QApplication.primaryScreen().availableGeometry()
-		self.move(desktop.width() // 2 - self.width() // 2, desktop.height() // 2 - self.height() // 2)
-		logger.info(f"Window positioned at {self.pos().x()}, {self.pos().y()}")
-
-	def setupUI(self):
-		logger.debug("Setting up UI components")
-		self.vBoxLayout = QVBoxLayout(self)
-		self.vBoxLayout.addSpacerItem(QSpacerItem(20, 40, QSizePolicy.Minimum, QSizePolicy.Expanding))
-
-		self.progress_ring = ProgressRing(self)
-		self.progress_ring.setFixedSize(200, 200)
-		self.progress_ring.setTextVisible(True)
-		self.progress_ring.setValue(0)
-		self.vBoxLayout.addWidget(self.progress_ring, 0, Qt.AlignHCenter)
-
-		self.label = BodyLabel("Loading, please wait...", self)
-		self.label.setStyleSheet("color: white; font-size: 18px;")
-		self.label.setAlignment(Qt.AlignCenter)
-		self.vBoxLayout.addWidget(self.label, 0, Qt.AlignHCenter)
-
-		self.file_label = BodyLabel("", self)
-		self.file_label.setStyleSheet("color: white; font-size: 14px;")
-		self.file_label.setAlignment(Qt.AlignCenter)
-		self.vBoxLayout.addWidget(self.file_label, 0, Qt.AlignHCenter)
-
-		self.vBoxLayout.addSpacerItem(QSpacerItem(20, 40, QSizePolicy.Minimum, QSizePolicy.Expanding))
-		logger.info("UI setup completed")
-
-	def startDataUpdate(self):
-		logger.info("Initializing and starting data update thread")
-		self.dataUpdater_thread = DataUpdaterThread()
-		self.dataUpdater_thread.updateProgress.connect(self.updateProgress)
-		self.dataUpdater_thread.updateFinished.connect(self.startAssetsUpdate)
-		self.dataUpdater_thread.start()
-
-	def startAssetsUpdate(self):
-		logger.info("Initializing and starting data assets thread")
-		self.assetsUpdater_thread = AssetsUpdaterThread()
-		self.assetsUpdater_thread.updateProgress.connect(self.updateProgress)
-		self.assetsUpdater_thread.updateFinished.connect(self.on_updateFinished)
-		self.assetsUpdater_thread.start()
-
-	def updateProgress(self, value, file_name):
-		self.progress_ring.setValue(value)
-		self.label.setText(f"Downloading {file_name}...")
-
-	def on_updateFinished(self):
-		logger.info("Data update finished, transitioning to main window")
-		self.close()
-		try:
-			self.main_window = WuWaInventoryKamera()
-			self.main_window.show()
-			logger.info("Main window displayed successfully")
-		except Exception as e:
-			logger.error(f"Error initializing main window: {e}", exc_info=True)
+    def shutdown(self):
+        self.finish("Updates cancelled.")

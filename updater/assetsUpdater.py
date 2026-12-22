@@ -1,76 +1,38 @@
-import json
-import urllib.request
-import logging
-from pathlib import Path
-from dataclasses import dataclass
-from PySide6.QtCore import QObject, Signal
+"""Optional icons. Never replace a cached image with a failed download."""
 
-from properties.config import basePATH
+import re
 
-logger = logging.getLogger('AssetsUpdater')
+from properties.storage import ROOT, atomic_write
+from updater.network import download, metadata
 
-@dataclass
-class PathConfig:
-	folder: list[str]
-	sub: list[str]
+BASE = "Stormy-Waves/WW_Icon/contents/UIResources/Common/Image/"
+FOLDERS = ("IconA", "IconC", "IconCook", "IconMout", "IconMst", "IconRup", "IconTask", "IconWup", "IconWeapon")
 
-class AssetsUpdater(QObject):
-	updateProgress = Signal(int, str)
-	updateFinished = Signal()
 
-	API = 'https://api.github.com/repos/{owner}/{repo}/contents/{path}'
-	
-	def __init__(self):
-		super().__init__()
-		self.author = 'Stormy-Waves'
-		self.repo = 'WW_Icon'
-		self.pathConfig = PathConfig(
-			['UIResources', 'Common', 'Image'], 
-			['IconA', 'IconC', 'IconCook', 'IconMout', 'IconMst', 'IconRup', 'IconTask', 'IconWup']
-		)
+def update_assets(stop, directory=None):
+    directory = directory or ROOT / "assets"
+    for folder in FOLDERS:
+        if stop.is_set():
+            return
+        entries = metadata(BASE + folder, stop)
+        if not isinstance(entries, list) or not entries:
+            raise ValueError(f"Invalid icon listing: {folder}")
+        for entry in entries:
+            if stop.is_set():
+                return
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not re.fullmatch(r"[\w.-]+\.png", name, re.I):
+                continue
+            path = directory / folder / name
+            if path.is_file():
+                continue
+            data = download(entry, stop, 8 << 20)
+            import cv2
+            import numpy as np
 
-	def makeFolder(self, filePath: Path) -> None:
-		try:
-			filePath.mkdir(parents=True, exist_ok=True)
-		except Exception as e:
-			logger.error(f"Failed to create folder: {e}", exc_info=True)
-
-	def fetchFileData(self, url: str) -> dict:
-		try:
-			with urllib.request.urlopen(urllib.request.Request(url)) as response:
-				return json.loads(response.read().decode())
-		except:
-			return {}
-	
-	def run(self) -> None:
-		baseUrl = self.API.format(
-			owner=self.author,
-			repo=self.repo,
-			path='/'.join(self.pathConfig.folder)
-		)
-
-		for folder in self.pathConfig.sub:
-			path: Path = basePATH / 'assets' / folder
-			self.makeFolder(path)
-			
-			folderUrl = '/'.join([baseUrl, folder])
-			datas = self.fetchFileData(folderUrl)
-
-			if datas and len(list(path.glob('*.*'))) != len(datas):
-				for data in datas:
-					filePath: Path = path / data['name']
-					if not filePath.exists():
-						try:
-							urllib.request.urlretrieve(
-								data['download_url'],
-								filePath,
-								reporthook=lambda block_num, block_size, total_size: self.reportProgress(f'{folder}/{data["name"]}', block_num, block_size, total_size)
-							)
-						except Exception as e:
-							logger.error(f'Failed while downloading {folder}/{data["name"]}. Error: {e}')
-		self.updateFinished.emit()
-	
-	def reportProgress(self, file_name, block_num, block_size, total_size):
-		downloaded = block_num * block_size
-		percent = (downloaded / total_size)*100
-		self.updateProgress.emit(percent, file_name)
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or cv2.imdecode(
+                np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_UNCHANGED
+            ) is None:
+                raise ValueError(f"Invalid PNG: {name}")
+            if not stop.is_set():
+                atomic_write(path, data)

@@ -1,24 +1,33 @@
 import json
 import logging
+from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap, QIntValidator
-from PySide6.QtWidgets import (
-	QWidget, QFileDialog, QGridLayout,
-	QVBoxLayout
-)
-
-from qfluentwidgets import FluentIcon as FIF
+from PySide6.QtGui import QIntValidator, QPixmap
+from PySide6.QtWidgets import QFileDialog, QGridLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
-	SettingCardGroup, ScrollArea, CardWidget,
-	StrongBodyLabel, BodyLabel, LineEdit
+	BodyLabel,
+	CardWidget,
+	LineEdit,
+	ScrollArea,
+	SettingCardGroup,
+	StrongBodyLabel,
 )
+from qfluentwidgets import FluentIcon as FIF
 
-from ui.custom_widgets.widget import MultiplePushSettingCard
-from properties.config import cfg, basePATH
+from properties.config import basePATH, cfg
+from properties.storage import save_json
 from scraping.utils.common import itemsID
+from ui.custom_widgets.widget import MultiplePushSettingCard
 
 logger = logging.getLogger('InventoryInterface')
+
+def unique_items(pairs):
+	data = dict(pairs)
+	if len(data) != len(pairs):
+		raise ValueError("Duplicate inventory ID")
+	return data
+
 
 class ItemCard(CardWidget):
 	"""A widget representing an item with an image, name, and quantity input field."""
@@ -45,8 +54,10 @@ class ItemCard(CardWidget):
 	def setupImage(self, image_path):
 		"""Load and display the item's image."""
 		pixmap = QPixmap(image_path)
-		scaled_pixmap = pixmap.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-		self.imageLabel.setPixmap(scaled_pixmap)
+		if pixmap.isNull():
+			self.imageLabel.setText("No icon")
+		else:
+			self.imageLabel.setPixmap(pixmap.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 		self.imageLabel.setFixedSize(64, 64)
 		self.imageLabel.setAlignment(Qt.AlignCenter)
 
@@ -95,6 +106,8 @@ class InventoryInterface(ScrollArea):
 			parent=self.inventoryGroup
 		)
 
+		self.loadedPath = None
+		self.inventoryFileCard.buttons[1].setEnabled(False)
 		self.gridWidget = QWidget(self)
 		self.gridLayout = QGridLayout(self.gridWidget)
 
@@ -137,31 +150,44 @@ class InventoryInterface(ScrollArea):
 			"JSON Files (*.json)"
 		)
 
-		if file_path:
-			self.inventoryFileCard.setContent(file_path)
-			with open(file_path, 'r', encoding='utf-8') as file:
-				try:
-					data = json.load(file)
-					self.__populateGrid(data)
-				except json.JSONDecodeError as e:
-					logger.error(f"Error loading JSON file: {e}", exc_info=True)
+		if not file_path:
+			return
+		self.loadedPath = None
+		self.inventoryFileCard.buttons[1].setEnabled(False)
+		try:
+			data = json.loads(Path(file_path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique_items)
+			if not isinstance(data, dict) or not data or not all(
+				key.isascii() and key.isdecimal() and 0 < int(key)
+				and type(value) is int and 0 <= value <= 999999999
+				for key, value in data.items()
+			):
+				raise ValueError("Expected positive item IDs and non-negative quantities")
+			self.__populateGrid(data)
+		except (OSError, ValueError, RecursionError):
+			logger.exception("Invalid inventory file")
+			self.inventoryFileCard.setContent("Unable to load inventory. Check item IDs and quantities.")
+			return
+		self.loadedPath = Path(file_path)
+		self.inventoryFileCard.setContent(file_path)
+		self.inventoryFileCard.buttons[1].setEnabled(True)
 
 	def __saveInventoryFile(self):
-		"""Save current inventory data to a JSON file."""
-		file_path = self.inventoryFileCard.getContent()
-		if file_path:
-			inventory_data = {}
-			for i in range(self.gridLayout.count()):
-				widget = self.gridLayout.itemAt(i).widget()
-				if isinstance(widget, ItemCard):
-					item_name = widget.getItemName()
-					quantity = widget.getQuantity()
-					item_id = itemsID.get(item_name, {}).get('id', None)
-					if item_id is not None:
-						inventory_data[item_id] = quantity
-			
-			with open(file_path, 'w', encoding='utf-8') as file:
-				json.dump(inventory_data, file, ensure_ascii=False, indent=4)
+		if not self.loadedPath:
+			return
+		data = {}
+		for i in range(self.gridLayout.count()):
+			card = self.gridLayout.itemAt(i).widget()
+			if not card.quantityLineEdit.hasAcceptableInput() or not card.quantityLineEdit.text().isdecimal():
+				self.inventoryFileCard.setContent("Enter a valid quantity for every item before saving.")
+				return
+			data[card.item_id] = card.getQuantity()
+		if data:
+			try:
+				save_json(self.loadedPath, data)
+				self.inventoryFileCard.setContent(str(self.loadedPath))
+			except OSError:
+				logger.exception("Inventory save failed")
+				self.inventoryFileCard.setContent("Unable to save inventory. Check folder permissions.")
 
 	def __populateGrid(self, inventory_file):
 		"""Populate the grid layout with ItemCard widgets based on the inventory data."""
@@ -175,11 +201,15 @@ class InventoryInterface(ScrollArea):
 		for index, item_id in enumerate(inventory_file):
 			image, name = self._getItemInfoByID(item_id)
 			card = ItemCard(str(basePATH / 'assets' / image), name, inventory_file[item_id])
+			card.item_id = item_id
 			self.gridLayout.addWidget(card, index // columns, index % columns)
 
 	def _getItemInfoByID(self, item_id: int):
 		"""Retrieve item image and name by its ID."""
 		for _, info in itemsID.items():
 			if info['id'] == int(item_id):
-				return info['image'], info['name']
-		return 'None', 'None'
+				image = info.get("image")
+				if not isinstance(image, str) or Path(image).anchor or ".." in Path(image).parts or "\x00" in image:
+					image = ""
+				return image, info['name']
+		return "", f"Item {item_id}"
