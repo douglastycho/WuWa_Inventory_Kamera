@@ -1,5 +1,19 @@
-# Ignore the virtual environment folder
+# Local Sprint 0 review files
+/INITIAL_ANALYSIS.md
+/SPRINT_0_REVIEW.patch
+
+# Local environments and tooling
 .venv/
+venv/
+.venv-*/
+.uv-cache/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
 
 # Ignore specific folders
 dist/
@@ -7,7 +21,13 @@ build/
 logs/
 data/
 export/
+exports/
+*_wuwainventorykamera.json
 config/
+screenshots/
+captures/
+Screenshot*.png
+Screenshot*.jpg
 _test/
 
 # Ignore assets
@@ -23,6 +43,29 @@ __pycache__/
 # Ignore IDE-specific files (optional)
 .vscode/
 .idea/
+*.code-workspace
+*.user
+Thumbs.db
+Desktop.ini
+
+# Local credentials and environment overrides
+.env.*
+!.env.example
+.envrc
+.aws/
+.ssh/
+*.local.toml
+.pypirc
+.netrc
+_netrc
+credentials/
+credentials*.json
+secrets/
+secrets.*
+*.pem
+*.key
+*.pfx
+*.p12
 
 # Ignore other common files
 *.log

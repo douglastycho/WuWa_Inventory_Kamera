@@ -1,0 +1,51 @@
+[project]
+name = "wuwa-inventory-kamera"
+version = "1.7.1"
+description = "Windows desktop OCR scanner for Wuthering Waves inventory data"
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "Psycho-Marcus and contributors" }]
+requires-python = ">=3.12,<3.13"
+classifiers = [
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "babel==2.17.0",
+    "mss==10.1.0",
+    "numpy==2.2.6",
+    "opencv-python==4.12.0.88",
+    "PyMonCtl==0.92",
+    "PySide6==6.12.1",
+    "PySide6-Fluent-Widgets==1.8.7",
+    "pywin32==312",
+    "PyWinCtl==0.4.1",
+    "rapidocr-onnxruntime==1.4.4",
+]
+
+[project.urls]
+Repository = "https://github.com/douglastycho/WuWa_Inventory_Kamera"
+Upstream = "https://github.com/Psycho-Marcus/WuWa_Inventory_Kamera"
+
+[dependency-groups]
+dev = ["pytest==9.2.0", "ruff==0.17.8"]
+build = ["cx-Freeze==8.4.1"]
+
+[tool.uv]
+# setup.py is a cx_Freeze entry point, not an installable Python package.
+package = false
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+default-groups = ["dev", "build"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--strict-config --strict-markers"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
