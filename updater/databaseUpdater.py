@@ -1,271 +1,142 @@
-import re
+"""Build all derived catalogs in memory before publishing validated files."""
+
 import json
-import urllib.request
-import logging
-from babel import Locale
+import re
 from pathlib import Path
-from dataclasses import dataclass
-from PySide6.QtCore import QObject, Signal
 
-from properties.config import cfg
-from scraping.utils import (
-	itemsID, charactersID, weaponsID,
-	echoesID, achievementsID, echoStats,
-	definedText, sonataName
-)
+from properties.catalogs import ACTIVATED, CLAIM, TERMINAL, positive, text, valid_catalog
+from properties.storage import ROOT, atomic_write, save_json
+from updater.network import blob_id, download, metadata
 
-logger = logging.getLogger('DatabaseManager')
+BASE = "Dimbreath/WutheringData/contents/"
+STATS = {
+    'PropertyIndex_10003_Name': 'hp',
+    'PropertyIndex_10007_Name': 'atk',
+    'PropertyIndex_10008_Name': 'cr',
+    'PropertyIndex_10009_Name': 'cd',
+    'PropertyIndex_10010_Name': 'def',
+    'PropertyIndex_10011_Name': 'er',
+    'PropertyIndex_10014_Name': 'skillDmg',
+    'PropertyIndex_10017_Name': 'basicAttack',
+    'PropertyIndex_10018_Name': 'heavyAttack',
+    'PropertyIndex_10019_Name': 'liberationDmg',
+    'PropertyIndex_10022_Name': 'glacio',
+    'PropertyIndex_10023_Name': 'fusion',
+    'PropertyIndex_10024_Name': 'electro',
+    'PropertyIndex_10025_Name': 'aero',
+    'PropertyIndex_10026_Name': 'spectro',
+    'PropertyIndex_10027_Name': 'havoc',
+    'PropertyIndex_10035_Name': 'healing'
+}
 
-@dataclass
-class FileConfig:
-	folder: list[str]
-	file: str
 
-class DataUpdater(QObject):
-	updateProgress = Signal(int, str)
-	updateFinished = Signal()
+def discover_languages(stop, directory):
+    """Keep language discovery optional and independent of the current session."""
+    from babel import Locale, UnknownLocaleError
 
-	API = 'https://api.github.com/repos/{owner}/{repo}/contents/{path}'
-	
-	def __init__(self):
-		super().__init__()
-		self.author = 'Dimbreath'
-		self.repo = 'WutheringData'
-		self.lang = self._getLanguage()
-		self.files = [
-			FileConfig(['TextMap', self.lang], 'MultiText.json'),
-			FileConfig(['ConfigDB'], 'ItemInfo.json'),
-			FileConfig(['ConfigDB'], 'WeaponConf.json'),
-		]
-		self.updated = False
+    entries = metadata(BASE + "TextMap", stop)
+    if not isinstance(entries, list):
+        raise ValueError("Invalid language listing")
+    languages = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type") != "dir":
+            continue
+        code = entry.get("name")
+        if not text(code) or not re.fullmatch(r"[a-zA-Z]+(?:-[a-zA-Z]+)*", code):
+            continue
+        try:
+            name = Locale.parse(code, sep="-").get_display_name()
+        except (ValueError, UnknownLocaleError):
+            continue
+        if name:
+            languages[name.capitalize()] = code
+    if languages.get("English") != "en":
+        raise ValueError("Language listing missing English")
+    if not stop.is_set():
+        save_json(directory / "languages.json", languages)
 
-	def _getLanguage(self) -> str:
-		self.makeFolder()
 
-		url = self.API.format(
-			owner=self.author,
-			repo=self.repo,
-			path='TextMap'
-		)
-		uLang = cfg.get(cfg.gameLanguage)
-		languages = self.loadJson('languages.json')
-		
-		if uLang not in languages:
-			languages = {self._getLanguageName(item['name']): item['name'] for item in self.fetchFileData(url) if item['type'] == 'dir'}
-			self.saveJson(languages, 'languages.json')
+def normalize(value):
+    if not text(value):
+        raise ValueError("Expected a non-empty translation")
+    return value.lower().replace(" ", "")
 
-		return languages.get(uLang, 'en')
 
-	def makeFolder(self):
-		Path('data').mkdir(parents=True, exist_ok=True)
-		logger.debug("Ensured 'data' directory exists.")
+def records(rows, translations, weapon=False):
+    if not isinstance(rows, list):
+        raise ValueError("Invalid item table")
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid item record")
+        key = row["WeaponName" if weapon else "Name"]
+        item_id = row["ModelId" if weapon else "Id"]
+        if not text(key) or not positive(item_id):
+            raise ValueError("Invalid item name or ID")
+        if key not in translations:
+            raise ValueError(f"Missing translation for {key}")
+        name = translations[key]
+        entry = {"name": name, "id": item_id}
+        icon = row.get("Icon")
+        if text(icon) and "/Image/" in icon:
+            entry["image"] = icon.split("/Image/")[-1].rsplit(".", 1)[0] + ".png"
+        if weapon:
+            entry["rarity"] = row["QualityId"]
+        result[normalize(name)] = entry
+    return result
 
-	def _getLanguageName(self, code: str) -> str:
-		parts = code.split('-')
-		locale = Locale(parts[0], script=parts[1] if len(parts) != 1 else None)
-		try: return locale.get_display_name().capitalize()
-		except: return code
 
-	def fetchFileData(self, url: str) -> dict:
-		try:
-			with urllib.request.urlopen(urllib.request.Request(url)) as response:
-				return json.loads(response.read().decode())
-		except:
-			return {}
+def build_catalogs(labels, items, weapons):
+    if not isinstance(labels, dict):
+        raise ValueError("Invalid translation map")
 
-	def updateFiles(self):
-		for fileConfig in self.files:
-			url = self.API.format(
-				owner=self.author,
-				repo=self.repo,
-				path='/'.join(fileConfig.folder + [fileConfig.file])
-			)
+    def names(prefix, limit=None):
+        pattern = re.compile(rf"{prefix}_(\d+)_Name")
+        result = {}
+        for key, value in labels.items():
+            match = pattern.fullmatch(key)
+            if match and (limit is None or int(match[1]) < limit):
+                result[value if prefix == "Achievement" else normalize(value)] = int(match[1])
+        return result
 
-			logger.info(f'Checking for updates on file: {fileConfig.file}')
-			try:
-				data = self.fetchFileData(url)
-				filePath: Path = Path('data') / fileConfig.file
+    result = {
+        "items": records(items, labels),
+        "weapons": records(weapons, labels, True),
+        "characters": names("RoleInfo", 5000),
+        "echoes": names("MonsterInfo", 350000000),
+        "achievements": names("Achievement"),
+        "sonataName": names("PhantomFetter"),
+        "echoStats": {normalize(labels[key]).replace(".", ""): stat for key, stat in STATS.items()},
+        "definedText": {key: normalize(labels[key]).replace("-", "").strip()
+                        for key in (TERMINAL, CLAIM, ACTIVATED)},
+    }
+    for name, data in result.items():
+        if not valid_catalog(name, data):
+            raise ValueError(f"Invalid or empty catalog: {name}")
+    return result
 
-				currentSize = filePath.stat().st_size if filePath.is_file() else 0
 
-				if data['size'] != currentSize:
-					logger.info(f'Downloading updated version of {fileConfig.file}...')
-					urllib.request.urlretrieve(
-						data['download_url'],
-						filePath,
-						reporthook=lambda block_num, block_size, total_size: self.reportProgress(fileConfig.file, block_num, block_size, total_size)
-					)
-					self.updated = True
-					logger.info(f'File updated: {fileConfig.file}')
-			except Exception as e:
-				logger.error(f'Failed to update {fileConfig.file}. Error: {e}')
-	
-	
-	def reportProgress(self, file_name, block_num, block_size, total_size):
-		downloaded = block_num * block_size
-		percent = (downloaded / total_size)*100
-		self.updateProgress.emit(percent, file_name)
+def update_data(language, stop, directory=None):
+    directory = directory or ROOT / "data"
+    sources = []
+    changed = {}
+    for remote in (f"TextMap/{language}/MultiText.json", "ConfigDB/ItemInfo.json", "ConfigDB/WeaponConf.json"):
+        path = directory / Path(remote).name
+        info = metadata(BASE + remote, stop)
+        if (not isinstance(info, dict) or info.get("name") != path.name
+                or info.get("type") != "file" or not positive(info.get("size"))):
+            raise ValueError(f"Invalid metadata for {path.name}")
+        content = path.read_bytes() if path.is_file() else b""
+        if len(content) != info['size'] or blob_id(content) != info.get("sha"):
+            content = download(info, stop, 64 << 20)
+            changed[path] = content
+        sources.append(json.loads(content))
 
-	def loadJson(self, filename: str) -> dict:
-		try:
-			with open(f'./data/{filename}', 'r', encoding='utf-8') as f:
-				return json.load(f)
-		except:
-			return dict()
-
-	def saveJson(self, data: dict, filename: str):
-		with open(f'./data/{filename}', 'w', encoding='utf-8') as f:
-			json.dump(data, f, indent=4)
-
-	def updateItems(self):
-		if not (Path('data') / 'items.json').is_file():
-			logger.info('Updating items.json...')
-			try:
-				infoText = self.loadJson('MultiText.json')
-				itemInfo = self.loadJson('ItemInfo.json')
-				weaponInfo = self.loadJson('WeaponConf.json')
-
-				items = {
-					infoText[item['Name']].lower().replace(' ', ''): {
-						'id': item['Id'],
-						'name': infoText[item['Name']],
-						'image': item['Icon'].split('/Image/')[1].rsplit('.', 1)[0] + '.png'
-					}
-					for item in itemInfo if item['Name'] in infoText
-				}
-				weapons = {
-					infoText[weapon['WeaponName']].lower().replace(' ', ''): {
-						'id': weapon['ModelId'],
-						'name': infoText[weapon['WeaponName']],
-						'rarity': weapon['QualityId'],
-						'image': weapon['Icon'].split('/Image/')[1].rsplit('.', 1)[0] + '.png'
-					}
-					for weapon in weaponInfo if weapon['WeaponName'] in infoText
-				}
-
-				self.saveJson(items, 'items.json')
-				self.saveJson(weapons, 'weapons.json')
-
-				itemsID.update(items)
-				weaponsID.update(weapons)
-				
-			except Exception as e:
-				logger.error(f'Failed to update items.json. Error: {e}', exc_info=True)
-
-	def updateJsonFromPattern(self, fileName: str, pattern: str, transformFunc):
-		logger.info(f'Updating {fileName}...')
-		try:
-			infoText = self.loadJson('MultiText.json')
-			
-			data = {}
-			compiledPattern = re.compile(pattern)
-			for key in infoText:
-				if match := compiledPattern.match(key):
-					transformed = transformFunc(infoText[key], match)
-					if transformed is not None:
-						data[transformed] = int(match.group(1))
-
-			self.saveJson(data, fileName)
-			return data
-		except Exception as e:
-			logger.error(f'Failed to update {fileName}. Error: {e}', exc_info=True)
-
-	def updateCharacters(self):
-		data = self.updateJsonFromPattern(
-			'characters.json',
-			r'^RoleInfo_(\d+)_Name$',
-			lambda text, match: text.lower().replace(' ', '') if int(match.group(1)) < 5000 else None
-		)
-		if data:
-			charactersID.update(data)
-
-	def updateEcho(self):
-		data = self.updateJsonFromPattern(
-			'echoes.json',
-			r'^MonsterInfo_(\d+)_Name$',
-			lambda text, match: text.lower().replace(' ', '') if int(match.group(1)) < 350000000 else None
-		)
-		if data:
-			echoesID.update(data)
-
-	def updateAchievements(self):
-		data = self.updateJsonFromPattern(
-			'achievements.json',
-			r'^Achievement_(\d+)_Name$',
-			lambda text, _: text
-		)
-		if data:
-			achievementsID.update(data)
-
-	def updateEchoStats(self):
-		statsKey = {
-			'PropertyIndex_10003_Name': 'hp',
-			'PropertyIndex_10007_Name': 'atk',
-			'PropertyIndex_10008_Name': 'cr',
-			'PropertyIndex_10009_Name': 'cd',
-			'PropertyIndex_10010_Name': 'def',
-			'PropertyIndex_10011_Name': 'er',
-			'PropertyIndex_10014_Name': 'skillDmg',
-			'PropertyIndex_10017_Name': 'basicAttack',
-			'PropertyIndex_10018_Name': 'heavyAttack',
-			'PropertyIndex_10019_Name': 'liberationDmg',
-			'PropertyIndex_10022_Name': 'glacio',
-			'PropertyIndex_10023_Name': 'fusion',
-			'PropertyIndex_10024_Name': 'electro',
-			'PropertyIndex_10025_Name': 'aero',
-			'PropertyIndex_10026_Name': 'spectro',
-			'PropertyIndex_10027_Name': 'havoc',
-			'PropertyIndex_10035_Name': 'healing'
-		}
-
-		try:
-			infoText = self.loadJson('MultiText.json')
-			
-			stats = {infoText[key].lower().replace(' ', '').replace('.', ''): value
-					 for key, value in statsKey.items()}
-			
-			self.saveJson(stats, 'echoStats.json')
-			echoStats.update(stats)
-			
-		except Exception as e:
-			logger.error(f'Failed to update echoStats. Error: {e}', exc_info=True)
-
-	def updateSonata(self):
-		data = self.updateJsonFromPattern(
-			'sonataName.json',
-			r'^PhantomFetter_(\d+)_Name$',
-			lambda text, _: text.lower().replace(' ', '')
-		)
-		if data:
-			sonataName.extend(list(data))
-
-	def updateDefinedText(self):
-		textKey = [
-			'PrefabTextItem_1547656443_Text',  # Terminal
-			'PrefabTextItem_128820487_Text',   # Claim
-			'PrefabTextItem_3963945691_Text'   # Activated
-		]
-
-		try:
-			infoText = self.loadJson('MultiText.json')
-			
-			stats = {key: infoText[key].lower().replace(' ', '').replace('-', '').strip()
-					 for key in textKey}
-			
-			self.saveJson(stats, 'definedText.json')
-			definedText.update(stats)
-			
-		except Exception as e:
-			logger.error(f'Failed to update definedText. Error: {e}', exc_info=True)
-
-	def run(self):
-		self.updateFiles()
-		if self.updated:
-			self.updateItems()
-			self.updateEchoStats()
-			self.updateSonata()
-			self.updateDefinedText()
-			self.updateAchievements()
-			self.updateCharacters()
-			self.updateEcho()
-		self.updateFinished.emit()
+    catalogs = build_catalogs(*sources)
+    if stop.is_set():
+        return
+    for path, content in changed.items():
+        atomic_write(path, content)
+    for name, data in catalogs.items():
+        save_json(directory / f"{name}.json", data)
+    return catalogs

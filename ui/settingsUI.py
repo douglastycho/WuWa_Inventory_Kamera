@@ -1,22 +1,27 @@
 import logging
 
-from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont
-from PySide6.QtWidgets import QWidget, QFileDialog
-
-from qfluentwidgets import FluentIcon as FIF
+from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import (
-	SettingCardGroup, SwitchSettingCard, PushSettingCard,
-	HyperlinkCard, PrimaryPushSettingCard, ScrollArea,
-	ExpandLayout, InfoBar, ComboBoxSettingCard, BodyLabel,
-	OptionsSettingCard, Theme, setTheme
+	BodyLabel,
+	ComboBoxSettingCard,
+	ExpandLayout,
+	HyperlinkCard,
+	InfoBar,
+	OptionsSettingCard,
+	PrimaryPushSettingCard,
+	PushSettingCard,
+	ScrollArea,
+	SettingCardGroup,
+	SwitchSettingCard,
+	Theme,
+	setTheme,
 )
+from qfluentwidgets import FluentIcon as FIF
 
+from properties.config import FEEDBACK_URL, HELP_URL, LANGUAGES, alphabethList, cfg, maxLength
 from ui.custom_widgets import FieldSettingCard
-from properties.config import (
-	cfg, alphabethList, maxLength,
-	HELP_URL, FEEDBACK_URL, LANGUAGES
-)
 
 logger = logging.getLogger('SettingInterface')
 
@@ -106,11 +111,11 @@ class SettingInterface(ScrollArea):
 		)
 
 		# Software update
-		self.updateSoftwareGroup = SettingCardGroup(self.tr("Software update"), self.scrollWidget)
+		self.updateSoftwareGroup = SettingCardGroup(self.tr("Game data and icons"), self.scrollWidget)
 		self.updateOnStartUpCard = SwitchSettingCard(
 			FIF.UPDATE,
 			self.tr('Check for updates when the application starts'),
-			self.tr('The new version will be more stable and have more features'),
+			self.tr('Download game catalogs and optional icons in the background'),
 			configItem=cfg.checkUpdateAtStartUp,
 			parent=self.updateSoftwareGroup
 		)
@@ -175,7 +180,7 @@ class SettingInterface(ScrollArea):
 	def __onExportFolderCardClicked(self):
 		"""Handle the event when the export folder card is clicked."""
 		folder = QFileDialog.getExistingDirectory(
-			self, self.tr("Choose folder"), "./")
+			self, self.tr("Choose folder"), cfg.get(cfg.exportFolder))
 		if folder and cfg.get(cfg.exportFolder) != folder:
 			cfg.set(cfg.exportFolder, folder)
 			self.exportFolderCard.setContent(folder)

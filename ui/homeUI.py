@@ -1,22 +1,26 @@
-import os
 import logging
+import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap, QImage
-from PySide6.QtWidgets import (
-	QHBoxLayout, QVBoxLayout, QFrame,
-	QWidget
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
+from qfluentwidgets import (
+	BodyLabel,
+	CheckBox,
+	InfoBar,
+	InfoBarPosition,
+	LineEdit,
+	ListWidget,
+	PixmapLabel,
+	PrimaryPushButton,
+	PushButton,
+	SpinBox,
 )
 from qfluentwidgets import FluentIcon as FIF
-from qfluentwidgets import (
-	PushButton, PrimaryPushButton, CheckBox,
-	BodyLabel, LineEdit, SpinBox,
-	Signal, InfoBar, InfoBarPosition,
-	ListWidget, PixmapLabel
-)
 
-from properties.config import cfg, FAILED, INVENTORY
+from properties.catalogs import available
+from properties.config import FAILED, INVENTORY, basePATH, cfg
 from scraping.scraperExectuter import startScraper
 from scraping.utils import itemsID, savingScraped
 
@@ -60,8 +64,7 @@ class HomeInterface(QWidget):
 			mainLayout = QHBoxLayout()
 
 			image_label = PixmapLabel()
-			try: image = QImage(FAILED[0]['image'])
-			except: image = QImage('')
+			image = QImage(str(FAILED[0]['image']))
 			pixmap = QPixmap.fromImage(image)
 			image_label.setPixmap(pixmap)
 			image_label.setScaledContents(True)
@@ -130,7 +133,11 @@ class HomeInterface(QWidget):
 
 		selected_item = self.list_widget.currentItem()
 		if selected_item:
-			item_id = itemsID.get(selected_item.text().lower().replace(' ', ''))['id']
+			record = itemsID.get(selected_item.text().lower().replace(' ', ''))
+			if not record:
+				self.showNotification('warning', 'Item unavailable', 'Review the updated catalog before saving.')
+				return
+			item_id = record['id']
 			INVENTORY['items'][item_id] = self.owned_spinbox.value()
 			savingScraped(START_DATE=INVENTORY['date'])
 		
@@ -236,21 +243,44 @@ class LControlPanel(QFrame):
 		self.panelLayout.addWidget(self.scanResources)
 		self.panelLayout.addWidget(self.scanAchievements)
 
+		self.status = BodyLabel(self)
+		self.status.setWordWrap(True)
+		self.panelLayout.addWidget(self.status)
 		self.panelLayout.addStretch()
 		self.panelLayout.addWidget(self.closeLabel)
 		self.panelLayout.addWidget(self.openExportFolder)
 		self.panelLayout.addWidget(self.startScanning)
 		
+		self.options = {
+			"characters": self.scanCharacters, "weapons": self.scanWeapons,
+			"echoes": self.scanEchoes, "devItems": self.scanDevItems,
+			"resources": self.scanResources, "achievements": self.scanAchievements,
+		}
+		self.refreshAvailability("Checking for game data updates...")
+
+	def refreshAvailability(self, message=""):
+		for key, box in self.options.items():
+			box.setEnabled(available(key))
+			box.setToolTip("" if available(key) else "Required game data is unavailable.")
+		self._refreshing = True
 		self.__setInitialValues()
+		self._refreshing = False
+		self.startScanning.setEnabled(any(map(available, self.options)))
+		lines = [message] if message else []
+		if not all(map(available, self.options)):
+			lines.append("Some game catalogs are missing or invalid. Affected scanners are disabled.")
+		if not any((basePATH / "assets").glob("Icon*/*.png")):
+			lines.append("Icons unavailable. You can still edit quantities.")
+		self.status.setText("\n".join(lines))
 
 	def __setInitialValues(self):
 		"""Set initial values from the configuration."""
-		self.scanCharacters.setChecked(cfg.scanCharacters.value)
-		self.scanWeapons.setChecked(cfg.scanWeapons.value)
-		self.scanEchoes.setChecked(cfg.scanEchoes.value)
-		self.scanDevItems.setChecked(cfg.scanDevItems.value)
-		self.scanResources.setChecked(cfg.scanResources.value)
-		self.scanAchievements.setChecked(cfg.scanAchievements.value)
+		self.scanCharacters.setChecked(self.scanCharacters.isEnabled() and cfg.scanCharacters.value)
+		self.scanWeapons.setChecked(self.scanWeapons.isEnabled() and cfg.scanWeapons.value)
+		self.scanEchoes.setChecked(self.scanEchoes.isEnabled() and cfg.scanEchoes.value)
+		self.scanDevItems.setChecked(self.scanDevItems.isEnabled() and cfg.scanDevItems.value)
+		self.scanResources.setChecked(self.scanResources.isEnabled() and cfg.scanResources.value)
+		self.scanAchievements.setChecked(self.scanAchievements.isEnabled() and cfg.scanAchievements.value)
 
 		self.onValueChanged()
 
@@ -265,11 +295,12 @@ class LControlPanel(QFrame):
 
 	def onValueChanged(self):
 		"""Handle value changes in checkboxes."""
-		cfg.scanResources.value = self.scanResources.isChecked()
-		cfg.scanDevItems.value = self.scanDevItems.isChecked()
-		cfg.scanEchoes.value = self.scanEchoes.isChecked()
-		cfg.scanCharacters.value = self.scanCharacters.isChecked()
-		cfg.scanWeapons.value = self.scanWeapons.isChecked()
+		if not self._refreshing:
+			cfg.scanResources.value = self.scanResources.isChecked()
+			cfg.scanDevItems.value = self.scanDevItems.isChecked()
+			cfg.scanEchoes.value = self.scanEchoes.isChecked()
+			cfg.scanCharacters.value = self.scanCharacters.isChecked()
+			cfg.scanWeapons.value = self.scanWeapons.isChecked()
 
 		if any([
 			self.scanCharacters.isChecked(),
@@ -282,9 +313,10 @@ class LControlPanel(QFrame):
 			self.scanAchievements.setDisabled(True)
 		else:
 			self.onAchievementsToggled()
-			self.scanAchievements.setDisabled(False)
+			self.scanAchievements.setEnabled(available("achievements"))
 
-		cfg.save()
+		if not self._refreshing:
+			cfg.save()
 
 	def onAchievementsToggled(self):
 		"""Handle Achievements checkbox toggle event."""
@@ -293,21 +325,20 @@ class LControlPanel(QFrame):
 		else:
 			self.setOtherCheckboxesEnabled(True)
 
-		cfg.scanAchievements.value = self.scanAchievements.isChecked()
-		cfg.save()
+		if not self._refreshing:
+			cfg.scanAchievements.value = self.scanAchievements.isChecked()
+			cfg.save()
 
 	def setOtherCheckboxesEnabled(self, enabled):
 		"""Enable or disable other checkboxes based on the state of Achievements."""
-		self.scanCharacters.setDisabled(not enabled)
-		self.scanWeapons.setDisabled(not enabled)
-		self.scanEchoes.setDisabled(not enabled)
-		self.scanDevItems.setDisabled(not enabled)
-		self.scanResources.setDisabled(not enabled)
+		for key, box in self.options.items():
+			if key != "achievements":
+				box.setEnabled(enabled and available(key))
 
 	def runScraper(self):
 		"""Run the scraper and emit notifications if needed."""
 
-		notification = startScraper()
+		notification = startScraper([key for key, box in self.options.items() if box.isChecked() and box.isEnabled()])
 		if notification:
 			logger.debug(f"Notification: {notification}")
 			self.signalNotifier.emit(notification[0], notification[1], notification[2])

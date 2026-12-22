@@ -1,17 +1,22 @@
-import sys
-import json
+import logging
 import string
-from pathlib import Path
-from rapidocr_onnxruntime import RapidOCR
+
 from qfluentwidgets import (
-	qconfig, QConfig, ConfigValidator,
-	ConfigItem, OptionsConfigItem, BoolValidator,
-	FolderValidator, OptionsValidator, RangeValidator,
-	Signal
+	BoolValidator,
+	ConfigItem,
+	ConfigValidator,
+	OptionsConfigItem,
+	OptionsValidator,
+	QConfig,
+	RangeValidator,
+	Signal,
+	qconfig,
 )
 
-basePATH: Path = Path(sys.executable if getattr(sys, 'frozen', False) else str()).parent
-ocr = RapidOCR()
+from properties.ocr import ocr as ocr
+from properties.storage import ROOT, loadFile
+
+basePATH = ROOT
 
 # Default values
 PROCESS_NAME = 'Client-Win64-Shipping.exe'
@@ -19,8 +24,17 @@ WINDOW_NAME = 'Wuthering Waves'
 INVENTORY = {'date': str(), 'items': dict()}
 FAILED: list[dict] = list()
 maxLength = 12
-try: LANGUAGES = json.load(open(basePATH / 'data' / 'languages.json', 'r', encoding='utf-8'))
-except: LANGUAGES = {'English': 'en'}
+LANGUAGES = {'English': 'en'}
+LANGUAGES.update(loadFile('data/languages.json', validate=lambda data: all(
+	key.strip() and isinstance(code, str) and code.replace('-', '').isalnum()
+	for key, code in data.items()
+)))
+
+
+class ExportFolder(ConfigValidator):
+	def correct(self, value):
+		return str(ROOT / (value if isinstance(value, str) and value else 'export'))
+
 
 def alphabethList() -> list[str]:
 	"""Generate a list of uppercase letters, digits, and punctuation."""
@@ -55,7 +69,7 @@ class TextValidator(ConfigValidator):
 		bool
 			True if the text is valid, False otherwise.
 		"""
-		if not value:
+		if not isinstance(value, str) or not value:
 			return False
 
 		if self.max_length is not None and len(value) > self.max_length:
@@ -77,7 +91,7 @@ class TextValidator(ConfigValidator):
 		str
 			The corrected text.
 		"""
-		if not value:
+		if not isinstance(value, str) or not value:
 			value = 'Rover'
 
 		if self.max_length is not None:
@@ -96,7 +110,7 @@ class Config(QConfig):
 		self.configChanged.emit()
 
 	# Configuration items
-	exportFolder = ConfigItem("Folders", "Export", "export", FolderValidator())
+	exportFolder = ConfigItem("Folders", "Export", str(ROOT / "export"), ExportFolder())
 	checkUpdateAtStartUp = ConfigItem("Update", "CheckUpdateAtStartUp", True, BoolValidator())
 	gameLanguage = OptionsConfigItem('InGame', 'Language', 'English', OptionsValidator(list(LANGUAGES)))
 	inventoryKeybind = OptionsConfigItem('InGame', 'InventoryKeybind', 'B', OptionsValidator(alphabethList()))
@@ -124,4 +138,7 @@ RELEASE_URL = "https://github.com/Psycho-Marcus/WuWa_Inventory_Kamera/releases/l
 
 # Load configuration
 cfg = Config()
-qconfig.load('config/config.json', cfg)
+try:
+	qconfig.load(ROOT / 'config/config.json', cfg)
+except (TypeError, ValueError, AttributeError, OSError, KeyError, RecursionError):
+	logging.getLogger(__name__).exception("Invalid preferences. Using available defaults.")

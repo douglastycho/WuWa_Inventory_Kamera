@@ -1,21 +1,16 @@
 import logging
-from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
-
 from qfluentwidgets import FluentIcon as FIF
-from qfluentwidgets import (
-	NavigationItemPosition, MSFluentWindow, InfoBar,
-	InfoBarPosition
-)
+from qfluentwidgets import InfoBar, InfoBarPosition, MSFluentWindow, NavigationItemPosition
 
-from ui.homeUI import HomeInterface
-from ui.settingsUI import SettingInterface
-from ui.inventoryUI import InventoryInterface
-from scraping.utils.common import isUserAdmin
 from properties.config import basePATH
+from scraping.utils.common import isUserAdmin
+from ui.homeUI import HomeInterface
+from ui.inventoryUI import InventoryInterface
+from ui.settingsUI import SettingInterface
 
 logger = logging.getLogger('WuWaInventoryKamera')
 
@@ -28,7 +23,8 @@ class WuWaInventoryKamera(MSFluentWindow):
 		self.initInterface()
 		self.initNavigation()
 		self.initWindow()
-		self.warningInfoBar()
+		if self.homeInterface.lControlPanel.startScanning.isEnabled():
+			self.warningInfoBar()
 
 	def initInterface(self):
 		"""Initialize the different interfaces (Home, Inventory, Settings)."""
@@ -63,7 +59,7 @@ class WuWaInventoryKamera(MSFluentWindow):
 		if not isUserAdmin():
 			InfoBar.warning(
 				title='Warning',
-				content="Administrator privileges not granted.\nTo use the scanner, administrator rights must be granted.",
+				content="Scanning requires elevated permissions. Inventory editing and settings remain available.",
 				orient=Qt.Vertical,
 				isClosable=True,
 				position=InfoBarPosition.TOP,
